@@ -65,6 +65,10 @@ on:
         description: "Head-branch prefixes the gate leaves alone (solo-harness ship.ps1 merges wo/ itself)"
         type: string
         default: "wo/"
+      extra-guarded-paths:
+        description: "Comma list of extra paths the gate never auto-merges, on top of .github/workflows/** and the gh-workflows config/lock. An entry ending in / is a directory prefix, any other entry is an exact file path."
+        type: string
+        default: ""
       merge-method:
         type: string
         default: squash
@@ -116,6 +120,7 @@ jobs:
       CODEX_BRANCH_PREFIXES: ${{ inputs.codex-branch-prefixes }}
       CODEX_LABELS: ${{ inputs.codex-labels }}
       SKIP_BRANCH_PREFIXES: ${{ inputs.skip-branch-prefixes }}
+      EXTRA_GUARDED_PATHS: ${{ inputs.extra-guarded-paths }}
       MERGE_METHOD: ${{ inputs.merge-method }}
       DELETE_BRANCH: ${{ inputs.delete-branch }}
       FIX_WINDOW_MINUTES: ${{ inputs.fix-window-minutes }}
@@ -132,6 +137,7 @@ jobs:
             const list = v => (v || "").split(",").map(s => s.trim()).filter(Boolean);
             const REQUIRED = list(process.env.REQUIRED_CHECKS);
             const SKIP_PREFIXES = list(process.env.SKIP_BRANCH_PREFIXES);
+            const EXTRA_GUARDED = list(process.env.EXTRA_GUARDED_PATHS);
             const CODEX_PREFIXES = list(process.env.CODEX_BRANCH_PREFIXES);
             const CODEX_LABELS = list(process.env.CODEX_LABELS);
             const WINDOW_MS = Math.min(Math.max(Number(process.env.FIX_WINDOW_MINUTES) || 0, 0), 20) * 60000;
@@ -180,8 +186,11 @@ jobs:
               // --- Safety rail: never auto-merge a PR that edits the CI/gate itself ---
               const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: number, per_page: 100 });
               // A rename counts on both sides: moving a workflow or the config/lock away is a change to it too.
-              const guarded = p => !!p && (p.startsWith(".github/workflows/") || p === ".github/gh-workflows.json" || p === ".github/gh-workflows.lock");
-              if (files.some(f => guarded(f.filename) || guarded(f.previous_filename))) return no("touches .github/workflows/** or gh-workflows config/lock, human merge required");
+              // extra-guarded-paths: files that BECOME workflows elsewhere (this repo's stubs/ and the
+              // sync code that renders and merges them into other repos) get the same rail.
+              const extra = p => EXTRA_GUARDED.some(g => g.endsWith("/") ? p.startsWith(g) : p === g);
+              const guarded = p => !!p && (p.startsWith(".github/workflows/") || p === ".github/gh-workflows.json" || p === ".github/gh-workflows.lock" || extra(p));
+              if (files.some(f => guarded(f.filename) || guarded(f.previous_filename))) return no(`touches .github/workflows/**, gh-workflows config/lock${EXTRA_GUARDED.length ? ` or a guarded path (${EXTRA_GUARDED.join(", ")})` : ""}, human merge required`);
 
               // --- Review gate: no outstanding CHANGES_REQUESTED (latest state per reviewer) ---
               const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });

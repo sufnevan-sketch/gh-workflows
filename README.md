@@ -20,7 +20,7 @@ Each repo keeps only thin stubs under `.github/workflows/` that call the workflo
 | `.github/workflows/self-check.yml` | this repo's CI: actionlint on workflows and stubs, stub references resolve, script bodies parse |
 | `.github/workflows/codex-route.yml` | reusable: when Codex answers (its review, or its `Reviewed commit` comment on a clean pass) and the reviewed SHA is still the head, dispatches the caller's codex-review workflow with `pr` + `verdict-sha`. Stub `codex-route.yml` filters to the Codex bot at job level, so other reviews and comments make skipped runs that cost no minutes |
 | `.github/workflows/self-review.yml` | this repo dogfoods `claude-review` + `codex-review` on its own PRs |
-| `.github/workflows/self-gate.yml` | this repo's own gate: merges green PRs that touch nothing under `.github/workflows/**` |
+| `.github/workflows/self-gate.yml` | this repo's own gate: merges green PRs that touch nothing under `.github/workflows/**` and none of the stub sources (`stubs/`, `lib/`, `sync.ps1`, `install.ps1`, `set-secrets.ps1`, passed as `extra-guarded-paths`) |
 | `stubs/*.yml` | what a calling repo gets: triggers + `uses:` + inputs, nothing else |
 | `stubs/review-context.md` | starter for the per-repo file **Claude** reads |
 | `stubs/pull_request_template.md` | PR body written for a reader who does not read code |
@@ -258,7 +258,7 @@ gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$
 
 ## Changing a workflow here
 
-Branch (`fix/...` or `feat/...`), PR, let `self-check` and `self-review` run, then merge by hand: `gh pr merge <n> --squash --delete-branch`. `self-gate.yml` merges green PRs on its own only when they touch nothing under `.github/workflows/**` (README, installer, stubs, PR template); a PR that edits a workflow runs its own copy of the reviewers, so the gate will not take their word for it. Stubs pin `@main`, so the change is live for every repo on its next PR. If a change must roll out gradually, tag a release (`v1`) and install stubs with `-Ref v1`.
+Branch (`fix/...` or `feat/...`), PR, let `self-check` and `self-review` run, then merge by hand: `gh pr merge <n> --squash --delete-branch`. `self-gate.yml` merges green PRs on its own only when they touch nothing under `.github/workflows/**` and none of the stub sources (`stubs/`, `lib/`, `sync.ps1`, `install.ps1`, `set-secrets.ps1`), so in practice README, docs, tests and the PR template; a PR that edits a workflow runs its own copy of the reviewers, so the gate will not take their word for it, and a stub or sync change becomes a workflow in every caller repo on the next daily sync, so it gets the same hand merge. Stubs pin `@main`, so the change is live for every repo on its next PR. If a change must roll out gradually, tag a release (`v1`) and install stubs with `-Ref v1`.
 
 ## Verdict log
 
