@@ -1,0 +1,26 @@
+# self-canary.yml — this repo's own weekly token check, a local call of
+# token-canary.yml (the same job the `token-canary` stub runs in caller repos).
+# Tests the secrets this repo holds; a secret it does not set is skipped.
+# Alert: one issue labelled `token-canary`, closed automatically when healthy.
+name: self-canary
+
+on:
+  schedule:
+    - cron: "23 15 * * 1" # Mondays 15:23 UTC = 7:23 AM PST / 8:23 AM PDT
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: self-canary
+  cancel-in-progress: false
+
+jobs:
+  canary:
+    uses: ./.github/workflows/token-canary.yml
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      AUTOFIX_PAT: ${{ secrets.AUTOFIX_PAT }}
+      CODEX_TRIGGER_PAT: ${{ secrets.CODEX_TRIGGER_PAT }}

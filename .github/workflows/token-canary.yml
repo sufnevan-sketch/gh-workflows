@@ -1,0 +1,207 @@
+# token-canary.yml (reusable) — weekly check that the automation tokens still
+# work, so an expired one is noticed within a week instead of by stuck PRs
+# (2026-10/11: an expired CLAUDE_CODE_OAUTH_TOKEN went unseen for about three
+# weeks; every review failed closed and nothing said why).
+#
+# What it tests, in the CALLING repo's own secrets:
+#   AUTOFIX_PAT, CODEX_TRIGGER_PAT   GET https://api.github.com/user with the
+#                                    token. 200 = works. Anything else =
+#                                    rejected. If GitHub returns the
+#                                    `github-authentication-token-expiration`
+#                                    header, a token inside `warn-days` of its
+#                                    expiry is reported as expiring.
+#   CLAUDE_CODE_OAUTH_TOKEN          one one-turn claude-code-action call. A
+#                                    failed call is reported as "test call
+#                                    failed" (an expired token, or the action
+#                                    itself broke: the run log says which).
+# A secret that is not set is skipped and listed in the job summary; it is never
+# reported as a problem (not every repo uses every stub).
+#
+# The alert is ONE issue per repo, labelled `issue-label`:
+#   - problems and no open issue      -> open it
+#   - same problems as the open issue -> nothing (no comment, no new issue)
+#   - different problems              -> update the body, one comment
+#   - no problems and an open issue   -> one comment, close it
+# The job itself stays green either way, so there is no "run failed" mail on top
+# of the issue. Token values are never printed.
+#
+# Needs from the caller: `contents: read`, `issues: write`.
+name: token-canary (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      warn-days:
+        description: "Report a PAT as expiring when GitHub says it expires within this many days"
+        type: number
+        default: 14
+      issue-label:
+        description: "Label of the single alert issue"
+        type: string
+        default: "token-canary"
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+      AUTOFIX_PAT:
+        required: false
+      CODEX_TRIGGER_PAT:
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  canary:
+    name: token-canary
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # The secrets context is not available in step `if:`, so presence goes through env.
+      HAS_CLAUDE: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+    steps:
+      - name: Test the GitHub PATs
+        id: pats
+        env:
+          AUTOFIX_PAT: ${{ secrets.AUTOFIX_PAT }}
+          CODEX_TRIGGER_PAT: ${{ secrets.CODEX_TRIGGER_PAT }}
+          WARN_DAYS: ${{ inputs.warn-days }}
+        run: |
+          set -u
+          results=""
+          check() {
+            local name="$1" token="$2" status expiry days
+            if [ -z "$token" ]; then
+              results="${results}${name}|unset||"$'\n'; return
+            fi
+            # -D writes response headers to a file; the token goes in a header, never in argv output or the log.
+            status=$(curl -sS -o /dev/null -D /tmp/h.txt -w '%{http_code}' \
+              -H "Authorization: Bearer ${token}" -H "Accept: application/vnd.github+json" \
+              https://api.github.com/user || echo "000")
+            if [ "$status" != "200" ]; then
+              results="${results}${name}|rejected|HTTP ${status}|"$'\n'; return
+            fi
+            expiry=$(grep -i '^github-authentication-token-expiration:' /tmp/h.txt | head -1 | cut -d' ' -f2- | tr -d '\r' || true)
+            if [ -n "$expiry" ] && exp_s=$(date -u -d "$expiry" +%s 2>/dev/null); then
+              days=$(( (exp_s - $(date -u +%s)) / 86400 ))
+              if [ "$days" -le "$WARN_DAYS" ]; then
+                results="${results}${name}|expiring|${days}|$(date -u -d "$expiry" +%Y-%m-%d)"$'\n'; return
+              fi
+              results="${results}${name}|ok|${days}|$(date -u -d "$expiry" +%Y-%m-%d)"$'\n'; return
+            fi
+            results="${results}${name}|ok||"$'\n'
+          }
+          check AUTOFIX_PAT "${AUTOFIX_PAT:-}"
+          check CODEX_TRIGGER_PAT "${CODEX_TRIGGER_PAT:-}"
+          rm -f /tmp/h.txt
+          {
+            echo "results<<CANARY_EOF"
+            printf '%s' "$results"
+            echo "CANARY_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Test the Claude token (one turn)
+        id: claude
+        if: env.HAS_CLAUDE == 'true'
+        continue-on-error: true
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          prompt: "Reply with the single word OK. Do not use any tool."
+          claude_args: '--max-turns 1 --disallowedTools "Bash,Edit,Write,Read,Grep,Glob,Task,WebFetch,WebSearch"'
+
+      - name: Open, update or close the alert issue
+        uses: actions/github-script@v7
+        env:
+          PAT_RESULTS: ${{ steps.pats.outputs.results }}
+          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
+          ISSUE_LABEL: ${{ inputs.issue-label }}
+          WARN_DAYS: ${{ inputs.warn-days }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const label = process.env.ISSUE_LABEL;
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+
+            // name -> { kind: ok | unset | rejected | expiring | failed, text }
+            const rows = [];
+            for (const line of (process.env.PAT_RESULTS || "").split("\n").filter(Boolean)) {
+              const [name, kind, a, b] = line.split("|");
+              const text =
+                kind === "rejected" ? `rejected by GitHub (${a}). It has expired, was revoked, or lost access.`
+                : kind === "expiring" ? `expires in ${a} day(s), on ${b}.`
+                : kind === "ok" ? (b ? `works, expires ${b}.` : "works.")
+                : "not set in this repo (skipped).";
+              rows.push({ name, kind, text });
+            }
+            const claude = process.env.CLAUDE_OUTCOME; // success | failure | cancelled | skipped | ""
+            rows.push({
+              name: "CLAUDE_CODE_OAUTH_TOKEN",
+              kind: claude === "success" ? "ok" : (claude === "" || claude === "skipped") ? "unset" : "failed",
+              text: claude === "success" ? "works."
+                : (claude === "" || claude === "skipped") ? "not set in this repo (skipped)."
+                : "test call failed. The token has probably expired; the run log shows the exact error.",
+            });
+
+            const problems = rows.filter(r => ["rejected", "expiring", "failed"].includes(r.kind));
+            // The signature leaves out the day count, so an unchanged problem never re-notifies.
+            const sig = problems.map(r => `${r.name}:${r.kind}`).sort().join(",");
+            await core.summary.addHeading("Token canary").addTable([
+              [{ data: "Secret", header: true }, { data: "Result", header: true }],
+              ...rows.map(r => [r.name, `${r.kind}: ${r.text}`]),
+            ]).write();
+
+            const open = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: "open", labels: label, per_page: 100 });
+            const issue = open.find(i => !i.pull_request);
+            const marker = s => `<!-- token-canary: ${s} -->`;
+
+            if (problems.length === 0) {
+              if (issue) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: issue.number, body: `All tested tokens work again (${runUrl}). Closing.` });
+                await github.rest.issues.update({ owner, repo, issue_number: issue.number, state: "closed" });
+                core.notice(`closed #${issue.number}: tokens healthy`);
+              } else {
+                core.notice("tokens healthy, no open alert");
+              }
+              return;
+            }
+
+            const fix = {
+              AUTOFIX_PAT: "Create a new fine-grained PAT (Contents, Pull requests, Issues, Workflows: read and write on this repo) and store it as the `AUTOFIX_PAT` secret.",
+              CODEX_TRIGGER_PAT: "Create a new PAT for the account that asks Codex for reviews and store it as the `CODEX_TRIGGER_PAT` secret.",
+              CLAUDE_CODE_OAUTH_TOKEN: "Run `claude setup-token` in your own terminal and store the new value as the `CLAUDE_CODE_OAUTH_TOKEN` secret.",
+            };
+            const title = `Token canary: ${problems.map(r => r.name).join(", ")} need${problems.length === 1 ? "s" : ""} attention`;
+            const body = [
+              marker(sig),
+              `The weekly token check found a problem in \`${owner}/${repo}\`. Until it is fixed, the PR automation that uses the token fails closed: reviews stay red or auto-fix does not push.`,
+              "",
+              "| Secret | Problem | Fix |",
+              "|---|---|---|",
+              ...problems.map(r => `| \`${r.name}\` | ${r.text} | ${fix[r.name] || ""} |`),
+              "",
+              "Secrets are set per repo: `gh secret set <NAME>` from your own terminal, or the repo's Settings > Secrets and variables > Actions. The same token is usually stored in several repos, so update each one.",
+              "",
+              `This issue is updated in place and closes itself on the first run where every tested token works. Last run: ${runUrl}`,
+            ].join("\n");
+
+            if (!issue) {
+              try {
+                await github.rest.issues.createLabel({ owner, repo, name: label, color: "d93f0b", description: "An automation token expired or is about to" });
+              } catch (e) {
+                if (e.status !== 422) throw e; // 422 = label already exists
+              }
+              const created = await github.rest.issues.create({ owner, repo, title, body, labels: [label] });
+              core.notice(`opened #${created.data.number}: ${sig}`);
+              return;
+            }
+            const same = (issue.body || "").includes(marker(sig));
+            // Editing the body does not notify anyone; it only keeps the day count and run link current.
+            await github.rest.issues.update({ owner, repo, issue_number: issue.number, title, body });
+            if (!same) {
+              await github.rest.issues.createComment({ owner, repo, issue_number: issue.number, body: `The set of problems changed: now ${problems.map(r => `\`${r.name}\` (${r.kind})`).join(", ")}. See the updated description. ${runUrl}` });
+              core.notice(`updated #${issue.number}: ${sig}`);
+            } else {
+              core.notice(`#${issue.number} unchanged: ${sig}`);
+            }

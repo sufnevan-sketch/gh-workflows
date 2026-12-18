@@ -24,6 +24,8 @@ Each repo keeps only thin stubs under `.github/workflows/` that call the workflo
 | `stubs/*.yml` | what a calling repo gets: triggers + `uses:` + inputs, nothing else |
 | `stubs/review-context.md` | starter for the per-repo file **Claude** reads |
 | `stubs/pull_request_template.md` | PR body written for a reader who does not read code |
+| `.github/workflows/token-canary.yml` | reusable: weekly test of the calling repo's `CLAUDE_CODE_OAUTH_TOKEN`, `AUTOFIX_PAT` and `CODEX_TRIGGER_PAT`. A rejected or soon-to-expire token opens ONE issue labelled `token-canary` (updated in place, no repeat comments, closed automatically when every tested token works). A secret the repo does not set is skipped. The job stays green, so the issue is the only alert |
+| `.github/workflows/self-canary.yml` | this repo's own weekly token check, a local call of `token-canary.yml` |
 | `install.ps1` | copies the stubs into a repo, fills the ci inputs, warns if the repo has no `AGENTS.md` |
 | `sync.ps1` | syncs the stubs into every opted-in repo under the given owners: one PR per repo, merged when `ci / *` is green (see Stub sync) |
 | `ledger-stats.ps1` | read-only report: per-finding fix rates by severity tier from `review-outcomes` comments and ledger checkboxes, plus the thresholds below |
@@ -79,6 +81,7 @@ So each stub passes what its callee declares, by name:
 | `claude-review.yml`, `claude.yml` | `CLAUDE_CODE_OAUTH_TOKEN` |
 | `codex-review.yml` | `CODEX_TRIGGER_PAT` (add `OPENAI_API_KEY` only with `mode: action`) |
 | `auto-fix.yml` | `CLAUDE_CODE_OAUTH_TOKEN`, `AUTOFIX_PAT` |
+| `token-canary.yml` | all three, to test them: `CLAUDE_CODE_OAUTH_TOKEN`, `AUTOFIX_PAT`, `CODEX_TRIGGER_PAT`. Mondays 15:23 UTC, or `gh workflow run token-canary`. The Claude test is one one-turn call per repo per week |
 | `codex-route.yml` | `CODEX_TRIGGER_PAT` as `DISPATCH_TOKEN`. That PAT then needs **Actions read/write** on the repo as well: a run dispatched with `GITHUB_TOKEN` fires no `workflow_run`, so the gate and auto-fix would never re-run on the verdict (verified 2026-10-21 on gh-workflows #20). Without it the route falls back to `GITHUB_TOKEN` with a warning |
 | `auto-merge.yml` | nothing — the callee declares no secrets, so it has no `secrets:` block at all |
 

@@ -69,7 +69,7 @@ Describe 'Get-DefaultStubSet' {
 Describe 'Invoke-StubRender' {
     It 'renders the default set in name order with LF text' {
         $r = Invoke-StubRender -Stubs $script:Stubs -Config (New-Cfg)
-        ($r.Keys -join ',') | Should -Be '.github/workflows/auto-merge.yml,.github/workflows/ci.yml,.github/workflows/claude-review.yml,.github/workflows/claude.yml,.github/workflows/codex-review.yml,.github/workflows/codex-route.yml'
+        ($r.Keys -join ',') | Should -Be '.github/workflows/auto-merge.yml,.github/workflows/ci.yml,.github/workflows/claude-review.yml,.github/workflows/claude.yml,.github/workflows/codex-review.yml,.github/workflows/codex-route.yml,.github/workflows/token-canary.yml'
         foreach ($v in $r.Values) { $v | Should -Not -Match "`r" }
     }
 
@@ -219,9 +219,13 @@ Describe 'byte-identical to install.ps1' {
         foreach ($f in Get-ChildItem (Join-Path $repo '.github/workflows') -Filter *.yml) { $written[".github/workflows/$($f.Name)"] = [IO.File]::ReadAllBytes($f.FullName) }
 
         $r = Invoke-StubRender -Stubs $script:Stubs -Config (New-Cfg $cfg)
-        ($r.Keys | Sort-Object) -join ',' | Should -Be (($written.Keys | Sort-Object) -join ',')
+        # Stubs added after the pinned installer was frozen cannot be in its output; compare the rest.
+        $newer = @('.github/workflows/token-canary.yml')
+        $keys = @($r.Keys | Where-Object { $newer -cnotcontains $_ })
+        foreach ($k in $newer) { $r.Keys | Should -Contain $k }
+        ($keys | Sort-Object) -join ',' | Should -Be (($written.Keys | Sort-Object) -join ',')
         $utf8 = [Text.UTF8Encoding]::new($false)
-        foreach ($k in $r.Keys) {
+        foreach ($k in $keys) {
             $bytes = $utf8.GetBytes($r[$k])
             [Convert]::ToBase64String($bytes) | Should -Be ([Convert]::ToBase64String($written[$k])) -Because $k
         }
