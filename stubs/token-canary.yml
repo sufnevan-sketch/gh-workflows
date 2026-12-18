@@ -1,0 +1,31 @@
+# Stub. The real workflow lives in sufnevan-sketch/gh-workflows. Once a week it
+# tests this repo's automation tokens (CLAUDE_CODE_OAUTH_TOKEN, AUTOFIX_PAT,
+# CODEX_TRIGGER_PAT) and keeps ONE issue labelled `token-canary` open while one
+# of them is rejected or about to expire; the issue closes itself when they all
+# work again. A secret this repo does not set is skipped.
+# Run it by hand: gh workflow run token-canary
+name: token-canary
+
+on:
+  schedule:
+    - cron: "23 15 * * 1" # Mondays 15:23 UTC = 7:23 AM PST / 8:23 AM PDT
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: token-canary
+  cancel-in-progress: false
+
+jobs:
+  canary:
+    uses: sufnevan-sketch/gh-workflows/.github/workflows/token-canary.yml@main
+    secrets:
+      # Explicit, never `inherit`: GitHub passes inherited secrets only to a
+      # reusable workflow in the SAME org or enterprise. Naming a secret that is
+      # not set is safe: it resolves empty and that token is skipped.
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      AUTOFIX_PAT: ${{ secrets.AUTOFIX_PAT }}
+      CODEX_TRIGGER_PAT: ${{ secrets.CODEX_TRIGGER_PAT }}
